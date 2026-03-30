@@ -453,6 +453,7 @@ chrome.runtime.onMessage.addListener((message) => {
   if (message.action === 'monitorsSaved') { monitors.value = message.monitors }
   if (message.action === 'monitorDeleted' || message.action === 'monitorToggled') { loadMonitors() }
   if (message.action === 'monitorError') { error.value = message.message; showToast(message.message, 'error') }
+  if (message.action === 'monitorsUpdated') { monitors.value = message.monitors; showToast('一个或多个监控已停止（关联页面已关闭）', 'error') }
 })
 
 onMounted(() => { loadSettings(); loadCaptures(); loadMonitors() })

@@ -312,6 +312,31 @@ async function exportAllCaptures() {
 // 存储每个监控的定时器
 const monitorTimers = {}
 
+// 监听 Tab 关闭，停止关联的监控
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const monitors = await getMonitors()
+  const affectedMonitors = monitors.filter(m => m.tabId === tabId)
+  
+  for (const monitor of affectedMonitors) {
+    stopMonitorTimer(monitor.id)
+    console.log(`监控 ${monitor.id}: 关联 Tab ${tabId} 已关闭，已停止`)
+  }
+  
+  // 更新存储，禁用这些监控
+  if (affectedMonitors.length > 0) {
+    const updatedMonitors = monitors.map(m => {
+      if (m.tabId === tabId) {
+        m.enabled = false
+      }
+      return m
+    })
+    await chrome.storage.local.set({ monitors: updatedMonitors })
+    
+    // 通知 side panel
+    chrome.runtime.sendMessage({ action: 'monitorsUpdated', monitors: updatedMonitors })
+  }
+})
+
 async function getMonitors() {
   const result = await chrome.storage.local.get('monitors')
   return result.monitors || []
@@ -319,6 +344,16 @@ async function getMonitors() {
 
 async function saveMonitor(monitor) {
   const monitors = await getMonitors()
+  
+  // 验证间隔范围
+  if (monitor.intervalSeconds < 5 || monitor.intervalSeconds > 3600) {
+    chrome.runtime.sendMessage({
+      action: 'monitorError',
+      error: 'INVALID_INTERVAL',
+      message: '间隔必须在 5-3600 秒之间。'
+    })
+    return
+  }
   
   // 检查数量限制
   if (!monitor.id && monitors.length >= MAX_MONITORS) {
