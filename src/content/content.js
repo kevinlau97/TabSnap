@@ -6,6 +6,7 @@ let isSelecting = false
 let startX = 0, startY = 0
 let currentImageData = null
 let currentTabInfo = null
+let isMonitorSetup = false
 
 // 预览窗口拖拽状态
 let isPreviewDragging = false
@@ -14,7 +15,7 @@ let previewDragOffset = { x: 0, y: 0 }
 // 监听来自 background 的消息
 chrome.runtime.onMessage.addListener((message) => {
   if (message.action === 'startSelection') {
-    startSelection(message.imageData, message.tabUrl, message.tabTitle)
+    startSelection(message.imageData, message.tabUrl, message.tabTitle, message.isMonitorSetup)
   }
   if (message.action === 'ping') {
     // Content script 已就绪
@@ -22,9 +23,10 @@ chrome.runtime.onMessage.addListener((message) => {
 })
 
 // 开始选区
-function startSelection(imageData, tabUrl, tabTitle) {
+function startSelection(imageData, tabUrl, tabTitle, monitorSetup = false) {
   currentImageData = imageData
   currentTabInfo = { tabUrl, tabTitle }
+  isMonitorSetup = monitorSetup
   
   // 创建覆盖层
   createOverlay()
@@ -269,11 +271,17 @@ function onMouseUp(e) {
       region,
       imageData: currentImageData,
       tabUrl: currentTabInfo.tabUrl,
-      tabTitle: currentTabInfo.tabTitle
+      tabTitle: currentTabInfo.tabTitle,
+      isMonitorSetup
     })
     
     removeOverlay()
-    showToast('✅ 区域已捕获！', 1500)
+    
+    if (isMonitorSetup) {
+      showToast('✅ 监控区域已选择！', 1500)
+    } else {
+      showToast('✅ 区域已捕获！', 1500)
+    }
   }
 }
 
