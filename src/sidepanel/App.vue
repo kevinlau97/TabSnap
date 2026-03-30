@@ -157,13 +157,17 @@
           </div>
           <div class="form-group">
             <label>检查间隔</label>
-            <select v-model="newMonitor.intervalSeconds" class="form-select">
-              <option value="10">10 秒</option>
-              <option value="30">30 秒</option>
-              <option value="60">1 分钟</option>
-              <option value="300">5 分钟</option>
-              <option value="600">10 分钟</option>
-            </select>
+            <div class="interval-input-group">
+              <input 
+                v-model.number="newMonitor.intervalSeconds" 
+                type="number" 
+                min="5"
+                max="3600"
+                class="form-input interval-input"
+              />
+              <span class="interval-unit">秒</span>
+              <span class="interval-hint">（5-3600秒）</span>
+            </div>
           </div>
           <div class="form-group">
             <label>
@@ -542,6 +546,10 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 .monitor-preview-small { background: var(--bg-primary); border-radius: 8px; overflow: hidden; margin-top: 10px; }
 .monitor-preview-small img { width: 100%; max-height: 120px; object-fit: contain; }
 .monitor-region-info { font-size: 11px; color: var(--text-secondary); margin-top: 6px; text-align: center; }
+.interval-input-group { display: flex; align-items: center; gap: 8px; }
+.interval-input { width: 80px; text-align: center; }
+.interval-unit { color: var(--text-secondary); font-size: 13px; }
+.interval-hint { font-size: 10px; color: var(--text-muted); }
 .btn-secondary, .btn-primary { flex: 1; padding: 10px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.2s; }
 .btn-secondary { background: var(--bg-primary); border: 1px solid var(--border-color); color: var(--text-primary); }
 .btn-secondary:hover { border-color: var(--text-secondary); }
