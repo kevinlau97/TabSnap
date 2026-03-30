@@ -251,7 +251,7 @@ const showMonitorSetup = ref(false)
 const showHistory = ref(false)
 const newMonitor = ref({
   name: '',
-  intervalSeconds: 30,
+  intervalSeconds: 30, // 默认 30 秒
   notifyOnChange: true,
   imageData: '',
   region: null,

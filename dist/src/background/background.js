@@ -2,9 +2,9 @@
 
 const MIN_CHROME_VERSION_FOR_SIDEPANEL = 114
 const UNSUPPORTED_URL_PATTERNS = ['chrome://', 'chrome-extension://', 'about:', 'file://', 'view-source:']
-const CHECK_INTERVAL_MS = 5000 // 调度器每 5 秒检查一次
 const MAX_MONITORS = 50
 const MAX_HISTORY_PER_MONITOR = 20
+const DEFAULT_INTERVAL_SECONDS = 30 // 默认轮询间隔
 
 // 检查 Chrome 版本是否支持 Side Panel
 function isSidePanelSupported() {
@@ -309,6 +309,9 @@ async function exportAllCaptures() {
 
 // ========== 监控功能 ==========
 
+// 存储每个监控的定时器
+const monitorTimers = {}
+
 async function getMonitors() {
   const result = await chrome.storage.local.get('monitors')
   return result.monitors || []
@@ -327,7 +330,9 @@ async function saveMonitor(monitor) {
     return
   }
   
+  const isNew = !monitor.id
   const existingIndex = monitors.findIndex(m => m.id === monitor.id)
+  
   if (existingIndex !== -1) {
     monitors[existingIndex] = { ...monitors[existingIndex], ...monitor }
   } else {
@@ -338,15 +343,24 @@ async function saveMonitor(monitor) {
       lastHash: '',
       lastImageData: '',
       history: [],
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      lastCheckAt: 0
     })
   }
   
   await chrome.storage.local.set({ monitors })
   chrome.runtime.sendMessage({ action: 'monitorsSaved', monitors })
+  
+  // 如果是新监控且已启用，启动定时器
+  if (isNew && monitors[monitors.length - 1].enabled) {
+    startMonitorTimer(monitors[monitors.length - 1])
+  }
 }
 
 async function deleteMonitor(id) {
+  // 停止该监控的定时器
+  stopMonitorTimer(id)
+  
   const monitors = await getMonitors()
   const filtered = monitors.filter(m => m.id !== id)
   await chrome.storage.local.set({ monitors: filtered })
@@ -359,6 +373,17 @@ async function toggleMonitor(id, enabled) {
   if (monitor) {
     monitor.enabled = enabled
     await chrome.storage.local.set({ monitors })
+    
+    if (enabled) {
+      // 立即执行一次检查
+      await checkMonitorOnce(monitor)
+      // 启动定时器
+      startMonitorTimer(monitor)
+    } else {
+      // 停止定时器
+      stopMonitorTimer(id)
+    }
+    
     chrome.runtime.sendMessage({ action: 'monitorToggled', id, enabled })
   }
 }
@@ -369,68 +394,85 @@ async function getMonitorSnapshots(monitorId) {
   return monitor?.history || []
 }
 
-// ========== 监控调度器 ==========
+// ========== 每个监控独立的定时器 ==========
 
-let schedulerInterval = null
-
-async function startScheduler() {
-  if (schedulerInterval) return
+function startMonitorTimer(monitor) {
+  // 先停止已有的定时器
+  stopMonitorTimer(monitor.id)
   
-  schedulerInterval = setInterval(async () => {
-    const monitors = await getMonitors()
-    const enabledMonitors = monitors.filter(m => m.enabled)
-    
-    if (enabledMonitors.length === 0) return
-    
-    // 按 Tab 分组 - 同一个页面的监控只截一次
-    const tabGroups = {}
-    for (const monitor of enabledMonitors) {
-      const tabId = monitor.tabId || 'unknown'
-      if (!tabGroups[tabId]) tabGroups[tabId] = []
-      tabGroups[tabId].push(monitor)
-    }
-    
-    // 对每个 Tab 分组并行处理
-    for (const [tabId, tabMonitors] of Object.entries(tabGroups)) {
-      try {
-        const tab = await chrome.tabs.get(parseInt(tabId))
-        if (!tab || !tab.url || !isUrlSupported(tab.url)) continue
-        
-        // 只截一次
-        const imageDataUrl = await chrome.tabs.captureVisibleTab(parseInt(tabId), { format: 'png' })
-        if (!imageDataUrl) continue
-        
-        // 并行检查该 Tab 的所有监控区域
-        await Promise.all(
-          tabMonitors.map(monitor => checkMonitor(monitor, imageDataUrl))
-        )
-      } catch (e) {
-        console.error('调度器错误:', e)
-      }
-    }
-  }, CHECK_INTERVAL_MS)
+  if (!monitor.enabled) return
   
-  console.log('监控调度器已启动')
+  const intervalMs = (monitor.intervalSeconds || 30) * 1000
+  
+  // 立即执行一次检查
+  checkMonitorOnce(monitor)
+  
+  // 设置定时器
+  monitorTimers[monitor.id] = setInterval(() => {
+    checkMonitorOnce(monitor)
+  }, intervalMs)
+  
+  console.log(`监控 ${monitor.id} 已启动，间隔 ${monitor.intervalSeconds} 秒`)
 }
 
-async function checkMonitor(monitor, fullImageData) {
+function stopMonitorTimer(monitorId) {
+  if (monitorTimers[monitorId]) {
+    clearInterval(monitorTimers[monitorId])
+    delete monitorTimers[monitorId]
+    console.log(`监控 ${monitorId} 已停止`)
+  }
+}
+
+async function checkMonitorOnce(monitor) {
+  if (!monitor.enabled) return
+  
   try {
+    // 获取 Tab
+    let tabId = monitor.tabId
+    if (!tabId) {
+      // 尝试通过 URL 查找 Tab
+      const tabs = await chrome.tabs.query({ url: monitor.tabUrl })
+      if (tabs.length > 0) tabId = tabs[0].id
+    }
+    
+    if (!tabId) {
+      console.log(`监控 ${monitor.id}: 无法找到 Tab ${monitor.tabUrl}`)
+      return
+    }
+    
+    const tab = await chrome.tabs.get(tabId)
+    if (!tab || !tab.url || !isUrlSupported(tab.url)) {
+      console.log(`监控 ${monitor.id}: Tab 不可用`)
+      return
+    }
+    
+    // 截图
+    const imageDataUrl = await chrome.tabs.captureVisibleTab(tabId, { format: 'png' })
+    if (!imageDataUrl) return
+    
     // 裁剪监控区域
-    const regionImage = await cropImage(fullImageData, monitor.region)
+    const regionImage = await cropImage(imageDataUrl, monitor.region)
     
     // 计算 Hash
     const hash = await computeSimpleHash(regionImage)
     
+    // 更新最后检查时间
+    const monitors = await getMonitors()
+    const idx = monitors.findIndex(m => m.id === monitor.id)
+    if (idx !== -1) {
+      monitors[idx].lastCheckAt = Date.now()
+      await chrome.storage.local.set({ monitors })
+    }
+    
     // 对比
     if (monitor.lastHash && hash !== monitor.lastHash) {
-      // 检测到变化！
       await handleMonitorChange(monitor, regionImage, hash)
     } else if (!monitor.lastHash) {
       // 首次设置，保存初始状态
       await updateMonitorHash(monitor.id, hash, regionImage)
     }
   } catch (e) {
-    console.error('检查监控失败:', e)
+    console.error(`监控 ${monitor.id} 检查失败:`, e)
   }
 }
 
@@ -525,8 +567,27 @@ function generateId() {
 
 // ========== 启动 ==========
 
-// 启动时开启调度器
-startScheduler()
+// 恢复所有启用的监控定时器（Service Worker 重启后）
+chrome.runtime.onStartup.addListener(async () => {
+  console.log('浏览器启动，恢复所有监控...')
+  const monitors = await getMonitors()
+  for (const monitor of monitors) {
+    if (monitor.enabled) {
+      startMonitorTimer(monitor)
+    }
+  }
+})
+
+// Service Worker 安装时也恢复定时器
+chrome.runtime.onInstalled.addListener(async () => {
+  console.log('扩展安装/更新，恢复所有监控...')
+  const monitors = await getMonitors()
+  for (const monitor of monitors) {
+    if (monitor.enabled) {
+      startMonitorTimer(monitor)
+    }
+  }
+})
 
 // 注册全局快捷键
 chrome.commands.onCommand.addListener((command) => {
